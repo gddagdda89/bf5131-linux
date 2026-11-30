@@ -1,0 +1,14 @@
+/.build/
+/.venv/
+__pycache__/
+*.pyc
+*.log
+*.cab
+*.dll
+*.exe
+*.obj
+*.core
+core
+*.pgm
+*.pcap
+*.pcapng

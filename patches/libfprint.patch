@@ -1,0 +1,40 @@
+diff --git a/libfprint/fpi-print.c b/libfprint/fpi-print.c
+index 6c5e20d..b0b0666 100644
+--- a/libfprint/fpi-print.c
++++ b/libfprint/fpi-print.c
+@@ -259,7 +259,8 @@ fpi_print_bz3_match (FpPrint *print_template,
+       gint score;
+       gstruct = g_ptr_array_index (print_template->prints, i);
+       score = bozorth_to_gallery (probe_len, pstruct, gstruct);
+-      fp_dbg ("score %d/%d", score, bz3_threshold);
++      fp_dbg ("score %d/%d (scan minutiae: %d, enrolled minutiae: %d)",
++              score, bz3_threshold, pstruct->nrows, gstruct->nrows);
+ 
+       if (score >= bz3_threshold)
+         return FPI_MATCH_SUCCESS;
+diff --git a/libfprint/meson.build b/libfprint/meson.build
+index f11533c..3081fa0 100644
+--- a/libfprint/meson.build
++++ b/libfprint/meson.build
+@@ -88,6 +88,8 @@ nbis_sources = [
+ ]
+ 
+ driver_sources = {
++    'bf5131': files('drivers/bf5131.c'),
++    'bf5131_vendor': files('drivers/bf5131_vendor.c'),
+     'upekts' : files(
+         'drivers/upekts.c',
+         'drivers/upek_proto.c',
+diff --git a/meson.build b/meson.build
+index ab09dc1..09de7ad 100644
+--- a/meson.build
++++ b/meson.build
+@@ -115,6 +115,8 @@ have_spi = host_machine.system() == 'linux'
+ drivers = get_option('drivers').split(',')
+ 
+ drivers_info = {
++    'bf5131': {},
++    'bf5131_vendor': {},
+     'upektc_img': {},
+     'vfs5011': { 'endian_dependent': true },
+     'vfs7552': {},
