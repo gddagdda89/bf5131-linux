@@ -43,3 +43,11 @@ BF5131_SOCKET="$PWD/.build/test.sock" .build/bin/check-vendor --enroll-verify
 ```
 
 On the test machine, enrollment, same-finger verification, and different-finger rejection passed through the socket bridge. Several enrollment stages required retries. This bridge currently uses project-local paths and accepts the server's own UID. System fprintd integration needs an independently managed service account and a root-controlled endpoint, packaging, and service-level testing before installation.
+
+## Native SIFT feasibility experiment
+
+`src/bf5131-sift-experiment.py` uses OpenCV SIFT and a geometric consistency check on six fresh captures. Install the optional dependencies in the project virtual environment with `.venv/bin/python -m pip install opencv-python-headless`, then run the script as an unprivileged user. Samples and descriptors remain in memory.
+
+On one BF5131, four impressions of the same finger produced 38, 21, and 5 geometrically consistent correspondences against the first impression. Two impressions of a second finger produced 0 and 2. This experiment is inspired by [SIGFM](https://github.com/goodix-fp-linux-dev/sigfm), and uses a different geometric estimator. It does not implement SIGFM's full algorithm.
+
+These six captures do not establish an authentication threshold or false-accept rate. Further evaluation across fingers, positions, pressure, sessions, and devices is needed before connecting a native matcher to authentication.

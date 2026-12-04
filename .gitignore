@@ -1,5 +1,6 @@
 /.build/
 /.venv/
+/data/
 __pycache__/
 *.pyc
 *.log
