@@ -24,6 +24,7 @@ typedef struct
 {
   FpDevice *device;
   GSubprocess *process;
+  GSocketConnection *connection;
   GDataInputStream *output;
   gchar *input;
   GVariant *print_data;
@@ -40,6 +41,7 @@ operation_free (Operation *op)
   g_free (op->input);
   g_clear_pointer (&op->print_data, g_variant_unref);
   g_clear_object (&op->output);
+  g_clear_object (&op->connection);
   g_clear_object (&op->process);
   g_clear_object (&op->device);
   g_free (op);
@@ -61,7 +63,7 @@ on_worker_finished (GObject *source, GAsyncResult *result, gpointer data)
   Operation *op = data;
   GError *error = NULL;
 
-  if (!g_subprocess_wait_check_finish (G_SUBPROCESS (source), result, &error))
+  if (op->process && !g_subprocess_wait_check_finish (G_SUBPROCESS (source), result, &error))
     {
       fail (op, error);
       return;
@@ -134,8 +136,11 @@ on_worker_line (GObject *source, GAsyncResult *result, gpointer data)
       g_autoptr(GBytes) bytes = g_bytes_new_take (decoded, size);
       op->print_data = g_variant_ref_sink (g_variant_new_from_bytes (G_VARIANT_TYPE ("ay"),
                                                                    bytes, TRUE));
-      g_subprocess_wait_check_async (op->process, fpi_device_get_cancellable (device),
-                                     on_worker_finished, op);
+      if (op->process)
+        g_subprocess_wait_check_async (op->process, fpi_device_get_cancellable (device),
+                                       on_worker_finished, op);
+      else
+        on_worker_finished (NULL, NULL, op);
       return;
     }
   else if (!op->enroll && g_str_has_prefix (line, "V ") &&
@@ -143,8 +148,11 @@ on_worker_line (GObject *source, GAsyncResult *result, gpointer data)
     {
       op->score = (guint) score;
       fp_dbg ("BF5131 vendor score %u/%u", op->score, MATCH_THRESHOLD);
-      g_subprocess_wait_check_async (op->process, fpi_device_get_cancellable (device),
-                                     on_worker_finished, op);
+      if (op->process)
+        g_subprocess_wait_check_async (op->process, fpi_device_get_cancellable (device),
+                                       on_worker_finished, op);
+      else
+        on_worker_finished (NULL, NULL, op);
       return;
     }
   else
@@ -180,29 +188,53 @@ static void
 start (FpDevice *device, gboolean enroll)
 {
   const gchar *root = g_getenv ("BF5131_TEST_ROOT");
-  if (geteuid () == 0 || !root || !g_path_is_absolute (root))
-    {
-      fpi_device_action_error (device, fpi_device_error_new_msg (
-                                FP_DEVICE_ERROR_NOT_SUPPORTED, "BF5131 prototype needs a private test root"));
-      return;
-    }
-
-  g_autofree gchar *python = g_build_filename (root, ".venv", "bin", "python", NULL);
-  g_autofree gchar *runner = g_build_filename (root, "src", "bf5131-vendor-test.py", NULL);
+  const gchar *socket_path = g_getenv ("BF5131_SOCKET");
   g_autoptr(GError) error = NULL;
   Operation *op = g_new0 (Operation, 1);
   op->device = g_object_ref (device);
   op->enroll = enroll;
-  op->process = g_subprocess_new (G_SUBPROCESS_FLAGS_STDIN_PIPE |
-                                  G_SUBPROCESS_FLAGS_STDOUT_PIPE |
-                                  G_SUBPROCESS_FLAGS_STDERR_SILENCE, &error,
-                                  python, runner, enroll ? "--driver-enroll" : "--driver-verify", NULL);
-  if (!op->process)
+
+  if (socket_path && g_path_is_absolute (socket_path))
     {
-      fail (op, g_steal_pointer (&error));
+      g_autoptr(GSocketClient) client = g_socket_client_new ();
+      g_autoptr(GSocketAddress) address = g_unix_socket_address_new (socket_path);
+      op->connection = g_socket_client_connect (client, G_SOCKET_CONNECTABLE (address),
+                                                 fpi_device_get_cancellable (device), &error);
+      if (!op->connection)
+        {
+          fail (op, g_steal_pointer (&error));
+          return;
+        }
+      GOutputStream *stream = g_io_stream_get_output_stream (G_IO_STREAM (op->connection));
+      const gchar *mode = enroll ? "E\n" : "V\n";
+      if (!g_output_stream_write_all (stream, mode, 2, NULL, NULL, &error))
+        {
+          fail (op, g_steal_pointer (&error));
+          return;
+        }
+      op->output = g_data_input_stream_new (g_io_stream_get_input_stream (G_IO_STREAM (op->connection)));
+    }
+  else if (geteuid () != 0 && root && g_path_is_absolute (root))
+    {
+      g_autofree gchar *python = g_build_filename (root, ".venv", "bin", "python", NULL);
+      g_autofree gchar *runner = g_build_filename (root, "src", "bf5131-vendor-test.py", NULL);
+      op->process = g_subprocess_new (G_SUBPROCESS_FLAGS_STDIN_PIPE |
+                                      G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+                                      G_SUBPROCESS_FLAGS_STDERR_SILENCE, &error,
+                                      python, runner, enroll ? "--driver-enroll" : "--driver-verify", NULL);
+      if (!op->process)
+        {
+          fail (op, g_steal_pointer (&error));
+          return;
+        }
+      op->output = g_data_input_stream_new (g_subprocess_get_stdout_pipe (op->process));
+    }
+  else
+    {
+      fail (op, fpi_device_error_new_msg (FP_DEVICE_ERROR_NOT_SUPPORTED,
+                                          "BF5131 helper is not configured"));
       return;
     }
-  op->output = g_data_input_stream_new (g_subprocess_get_stdout_pipe (op->process));
   if (enroll)
     {
       read_worker (op);
@@ -222,7 +254,8 @@ start (FpDevice *device, gboolean enroll)
   g_autofree gchar *encoded = g_base64_encode (g_variant_get_data (print_data), TEMPLATE_SIZE);
   op->input = g_strconcat (encoded, "\n", NULL);
   explicit_bzero (encoded, strlen (encoded));
-  g_output_stream_write_all_async (g_subprocess_get_stdin_pipe (op->process),
+  g_output_stream_write_all_async ((op->process ? g_subprocess_get_stdin_pipe (op->process) :
+                                    g_io_stream_get_output_stream (G_IO_STREAM (op->connection))),
                                    op->input, strlen (op->input), G_PRIORITY_DEFAULT,
                                    fpi_device_get_cancellable (device), on_input_written, op);
 }

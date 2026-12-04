@@ -27,3 +27,19 @@ The `bf5131_vendor` driver calls this worker through the Python helper and store
 - Local libfprint enrollment and verification across matcher processes.
 
 System packaging, D-Bus service integration, suspend/resume, and production authentication reliability need further validation. The local vendor driver requires an explicit test root and runs only as an unprivileged user.
+
+## Experimental local socket bridge
+
+The optional socket bridge separates the libfprint process from the process that opens the sensor and runs Wine. Start it as the same unprivileged user that runs the test. The socket is created with mode 0600, the server verifies the connecting UID, and operations are serialized. Stop the bridge with Ctrl+C.
+
+```sh
+.venv/bin/python src/bf5131-socket.py "$PWD/.build/test.sock"
+```
+
+In a second terminal, run the local libfprint harness.
+
+```sh
+BF5131_SOCKET="$PWD/.build/test.sock" .build/bin/check-vendor --enroll-verify
+```
+
+On the test machine, enrollment, same-finger verification, and different-finger rejection passed through the socket bridge. Several enrollment stages required retries. This bridge currently uses project-local paths and accepts the server's own UID. System fprintd integration needs an independently managed service account and a root-controlled endpoint, packaging, and service-level testing before installation.
